@@ -1,6 +1,7 @@
 /* Екраните на сайта. Думите и напредъкът се пазят в браузъра (localStorage). */
 (function () {
   "use strict";
+  try { localStorage.removeItem("rechnik.ai"); } catch (e) { /* ключът от предишната версия вече не е нужен */ }
   const C = window.Core, STORE = "rechnik.data", OWNER = "rechnik.owner";
   const LEVEL = { new: "Нова", weak: "Не я знам", learning: "Уча я", known: "Знам я" };
   const LEVELS = C.LEVELS, TR_LETTERS = "çğıöşüâİ";
@@ -28,7 +29,7 @@
   }
 
   // ---------------------------------------------------------------- данни
-  const blank = () => ({ lang_a: "Турски", lang_b: "Български", entries: [], grammar: {}, recent: [], ai: [] });
+  const blank = () => ({ lang_a: "Турски", lang_b: "Български", entries: [], grammar: {}, recent: [] });
   let data = blank(), locked = false;
 
   function warn(text, action, onclick) {
@@ -433,9 +434,7 @@
     root: $("view-grammar"), level: null, kind: "all", count: "10", query: "", run: null,
 
     rec: q => data.grammar[q.id] || {},
-    live: keys => (data.ai || []).filter(q => keys.has(q.topic)),
-    /* готовите задачи на темите заедно с новите от AI */
-    all(topics) { return [...topics.flatMap(t => questionsOf.get(t.key)), ...this.live(new Set(topics.map(t => t.key)))]; },
+    all: topics => topics.flatMap(t => questionsOf.get(t.key)),
     topicsOf: l => TOPICS.filter(t => t.level === l),
     ofLevel: l => TOPICS.filter(t => t.level === l).flatMap(t => questionsOf.get(t.key)),
     learned(list) { return list.filter(q => ["learning", "known"].includes(C.level(this.rec(q)))).length; },
@@ -452,47 +451,20 @@
             h("select", { "aria-label": "Вид задачи", onchange: e => { this.kind = e.target.value; } }, [["all", "Всички задачи"], ["choose", "Само с A, B, C, D"], ["write", "Само с писане"]]
               .map(([v, t]) => h("option", { value: v, selected: v === this.kind }, t))),
             h("select", { "aria-label": "Брой задачи", onchange: e => { this.count = e.target.value; } }, ["10", "20", "40"].map(v => h("option", { value: v, selected: v === this.count }, `${v} задачи`))),
-            h("button", { onclick: () => this.practiseWeak() }, "Само сгрешените"), h("button", { onclick: () => aiDialog() }, "AI задачи")),
-          h("p.plan.soft.small", {}, this.wordPlan(this.level)), h("p.plan.small", { id: "ai-status", role: "status" })),
+            h("button", { onclick: () => this.practiseWeak() }, "Само сгрешените")),
+          h("p.plan.soft.small", {}, this.wordPlan(this.level))),
         h("div.bar", {}, h("strong", {}, "Или само една тема"),
           h("input.grow", { type: "search", placeholder: "Търсене във всички нива", "aria-label": "Търсене на тема", value: this.query, oninput: e => { this.query = e.target.value; this.topics(); } })),
         h("div", { id: "topics" }));
       this.topics();
-      this.aiStatus();
     },
     /* Колко нови думи дава упражнението според нивото и големината на речника */
     wordPlan(l) {
       const n = data.entries.length, [, enough] = C.LEVEL_WORDS[l], rate = C.newRate(l, n);
+      if (!n) return "Речникът ви е празен, затова повечето думи ще са нови. Добавете думи, за да се подбират задачите по тях.";
       const when = !rate ? "нови думи вече не се дават, упражнявате само граматика" : rate === .5 ? "във всяка втора задача има по една нова дума"
         : `по една нова дума на около ${Math.round(1 / rate)} задачи`;
       return `В речника имате ${n} думи, а за ${l} стигат около ${enough}: ${when}.`;
-    },
-    aiStatus() {
-      const el = $("ai-status");
-      if (!el) return;
-      const ready = this.live(new Set(this.topicsOf(this.level).map(t => t.key))).filter(q => !this.rec(q).srs).length;
-      el.textContent = this.aiBusy ? "Claude пише нови задачи…" : this.aiError || (ready ? `Нови задачи от Claude за ${this.level}: ${ready}` : "");
-      el.className = "plan small" + (this.aiError && !this.aiBusy ? " lv weak" : " soft");
-    },
-    /* Докато решавате, Claude подготвя задачите за следващия път */
-    async refill(topics, level, force) {
-      if (this.aiBusy || !AI.settings().key || !data.entries.length) return;
-      const ready = this.live(new Set(topics.map(t => t.key))).filter(q => !this.rec(q).srs).length;
-      if (!force && ready >= 14) return;
-      this.aiBusy = true; this.aiError = "";
-      this.aiStatus();
-      const target = data;
-      try {
-        const kinds = { all: ["choose", "fill", "choose", "fill", "fix"], choose: ["choose"], write: ["fill", "fill", "fix"] }[this.kind];
-        const fresh = await AI.generate(topics, data, level, kinds);
-        if (target === data) {                                 // речникът не е сменен междувременно
-          data.ai = [...(data.ai || []), ...fresh];
-          for (const q of data.ai.splice(0, Math.max(0, data.ai.length - 400))) delete data.grammar[q.id];
-          save();
-        }
-      } catch (e) { this.aiError = e.message; }
-      this.aiBusy = false;
-      this.aiStatus();
     },
     topics() {
       const q = C.searchKey(this.query);
@@ -508,9 +480,6 @@
     practiseTopics(topics, title) {
       const level = topics[0].level;
       this.practise(() => this.all(topics), title, undefined, level);
-      const refill = () => this.refill(topics, level);
-      if (this.run) this.run.refill = refill;
-      refill();
     },
     practise(source, title, empty = "Няма такива задачи.", level) {
       const again = () => this.pick(source(), level), list = again();
@@ -635,7 +604,7 @@
     main() {
       const r = this.run;
       if (!r) return;
-      if (!r.current) { const more = r.again(); if (more.length) this.start(more); if (r.refill) r.refill(); }
+      if (!r.current) { const more = r.again(); if (more.length) this.start(more); }
       else if (r.answered) this.next();
       else if (this.input) this.check();
     },
@@ -734,30 +703,6 @@
       this.mainBtn.focus();
     }
   };
-
-  // ---------------------------------------------------------------- задачи от Claude
-  function aiDialog() {
-    const s = AI.settings();
-    dialog("AI задачи", close => {
-      const key = field({ type: "password", value: s.key, placeholder: "sk-ant-…", name: "anthropic-key" });
-      const model = h("select", {}, Object.entries(AI.MODELS).map(([id, m]) => h("option", { value: id, selected: id === s.model }, m.name)));
-      const keep = () => AI.saveSettings({ key: key.value.trim(), model: model.value });
-      return h("form", { onsubmit: e => { e.preventDefault(); keep(); close(); grammar.aiError = ""; grammar.aiStatus(); } },
-        h("p", {}, "Сайтът вече има хиляди готови задачи, писани от AI. С ваш ключ Claude пише и съвсем нови, по правилата на избраното ниво и с думите от речника ви."),
-        h("p.small.soft", {}, "Ключът се създава на platform.claude.com и се плаща отделно. Пази се само в този браузър, не влиза в копието на речника. Към Anthropic се изпращат думите от речника и правилата на темите."),
-        h("label", {}, "API ключ", key), h("label", {}, "Модел", model),
-        s.spent > 0 && h("p.small", {}, `Изразходвано досега в този браузър: около ${s.spent.toFixed(2)} $`),
-        h("p.small.soft", {}, "Тези задачи минават автоматична проверка на формата, но никой не ги е решавал преди вас. Възможни са грешки."),
-        h("div.foot", {}, s.key && h("button.danger.left", { type: "button", onclick: () => { AI.forget(); close(); grammar.aiStatus(); } }, "Изтрий ключа"),
-          h("button", { type: "button", onclick: () => close() }, "Отказ"),
-          s.key && h("button", { type: "button", onclick: () => {
-            keep(); close();
-            if (!data.entries.length) return tell("Речникът е празен", "Първо добавете думи, за да има с какво да се пишат задачите.");
-            grammar.refill(grammar.topicsOf(grammar.level), grammar.level, true);
-          } }, `Напиши за ${grammar.level}`),
-          h("button.main", { type: "submit" }, "Запази")));
-    });
-  }
 
   // ---------------------------------------------------------------- правило
   function hideRule() { $("rule").hidden = true; }

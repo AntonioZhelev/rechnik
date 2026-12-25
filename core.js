@@ -403,7 +403,7 @@
       const keys = (q.words || []).map(w => wordKey(w[1])), ws = keys.filter(k => lex.has(k)).map(k => WEIGHT[srsLevel(lex.get(k))]);
       const s = rec(q).srs, unknown = keys.length - ws.length;
       return { q, keys, base: isBase(q), kind: kindOf(q, level, lex), unknown,
-        fixed: ws.reduce((t, x) => t + x, 0) / Math.max(1, ws.length) + Math.random() + (q.live && !s ? 2 : 0)
+        fixed: ws.reduce((t, x) => t + x, 0) / Math.max(1, ws.length) + Math.random()
           - (s ? isDueNow.has(q) ? 1 : 4 + (s.last === now ? 3 : 0) + (s.reps || 0) * 0.3 : 0) };
     });
     const byTask = new Map(items.map(it => [it.q, it]));
@@ -440,31 +440,6 @@
     return list;
   }
 
-  /* Проверка на задача, току-що написана от AI. Връща почистена задача или null. */
-  function checkTask(q, topic, level, lex) {
-    const text = x => typeof x === "string" ? nfc(x.trim()) : "", list = x => Array.isArray(x) ? x.map(text).filter(Boolean) : [];
-    if (!q || !["choose", "fill", "fix"].includes(q.type)) return null;
-    const out = { topic, type: q.type, text: text(q.text), bg: text(q.bg), answers: list(q.answers), explain: text(q.explain),
-      words: (Array.isArray(q.words) ? q.words : []).map(w => [text(w.form), text(w.lemma), text(w.bg), text(w.level)]) };
-    if (!out.text || !out.bg || !out.explain || !out.answers.length || !out.words.length) return null;
-    if (q.type === "fix") out.wrong = text(q.wrong);
-    const gap = q.type === "fix" ? out.wrong : "___";
-    if (!gap || out.text.split(gap).length !== 2) return null;
-    if (q.type === "fix" && out.answers.some(a => meets(grammarForms(a), grammarForms(out.wrong)))) return null;
-    if (q.type === "choose") {
-      out.options = list(q.options);
-      if (out.options.length !== 4 || new Set(out.options).size !== 4 || out.answers.length !== 1 || !out.options.includes(out.answers[0])) return null;
-    }
-    let rest = splitHint(out)[0].replace(gap, () => out.answers[0]);
-    for (const w of out.words) {
-      if (!w[0] || !w[1] || !w[2] || !rest.includes(w[0])) return null;
-      rest = rest.replace(w[0], " ");
-    }
-    const plain = new Set(root.PLAIN_WORDS || []);                // служебните думи не се вписват; друга пропусната дума значи грешка
-    if (rest.split(/[\s.,?!;:…„“”"()–—-]+/).some(k => k && /^\p{Ll}/u.test(k) && !plain.has(wordKey(k))
-      && !/^(m[ıiuü]([dsyz].*)?|(ben|sen|biz|siz|onun|onlar|kendi|değil|bun|şun).*)$/.test(wordKey(k)))) return null;
-    return kindOf(out, level, lex) === "far" ? null : out;
-  }
   function remember(data, q) {                               // думите от последните задачи отстъпват на други
     const keys = (q.words || []).map(w => wordKey(w[1]));
     data.recent = [...(data.recent || []).filter(k => !keys.includes(k)), ...keys].slice(-400);
@@ -501,14 +476,13 @@
       if (!isObject(r)) continue;
       grammar[id] = { ...(goodSrs(r.srs) ? { srs: r.srs } : {}), ...(list(r.alt).length ? { alt: list(r.alt) } : {}) };
     }
-    const ai = (Array.isArray(d.ai) ? d.ai : []).filter(q => isObject(q) && ["id", "topic", "type", "text", "bg", "explain"].every(k => typeof q[k] === "string")
-      && Array.isArray(q.answers) && q.answers.length && Array.isArray(q.words) && q.words.every(Array.isArray) && (q.type !== "choose" || Array.isArray(q.options)));
-    return { ...d, ai, lang_a: text(d.lang_a) || "Език А", lang_b: text(d.lang_b) || "Език Б", entries, grammar, recent: list(d.recent) };
+    const { ai, ...rest } = d;                                 // задачи от предишна версия на сайта
+    return { ...rest, lang_a: text(d.lang_a) || "Език А", lang_b: text(d.lang_b) || "Език Б", entries, grammar, recent: list(d.recent) };
   }
 
   const Core = { strip, shuffle, sortKey, searchKey, isTurkish, alphaKey, compareKeys, firstLetter, clean, splitLine,
     pairsFromLines, pairsFromRows, pairsFromText, splitLines, caseForms, answerForms, variants, isCorrect, askable, altsOf, judge,
     clock, today, srs, review, relearned, level, isDue, pickWords, grammarForms, phrases, judgeGrammar, isQuestion, splitHint,
-    wordKey, turkishSide, lexicon, trCapital, LEVELS, LEVEL_WORDS, newRate, isBase, kindOf, pickTasks, checkTask, remember, addPairs, normalizeData };
+    wordKey, turkishSide, lexicon, trCapital, LEVELS, LEVEL_WORDS, newRate, isBase, kindOf, pickTasks, remember, addPairs, normalizeData };
   if (typeof module !== "undefined" && module.exports) module.exports = Core; else root.Core = Core;
 })(this);
