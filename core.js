@@ -281,6 +281,7 @@
     if (s.reps === 0) return "weak";
     return s.interval >= 7 ? "known" : "learning";
   }
+  const srsLevel = level;
   const isDue = e => !!(e && e.srs && e.srs.due && e.srs.due <= today());
   function byKey(items, key) {
     return items.map(x => [key(x), Math.random(), x])
@@ -359,43 +360,110 @@
   }
   const trCapital = s => (s[0] === "i" ? "İ" : s[0].toUpperCase()) + s.slice(1);
 
-  const NEW_WORDS = 0.10, WEIGHT = { weak: 2.0, learning: 1.6, new: 1.4, known: 0.6 };
-  /* До половината за повторение; останалите според думите: предимно от речника и около 10% непознати. */
-  function pickTasks(questions, n, data) {
-    const rec = q => data.grammar[q.id] || {}, lex = lexicon(data.entries);
-    const due = dueOrder(questions, rec), fresh = questions.filter(q => level(rec(q)) === "new");
-    const taken = new Set([...due, ...fresh]);
-    const rest = restOrder(questions.filter(q => !taken.has(q)), rec);
-    const chosen = due.slice(0, Math.max(Math.floor(n / 2), n - fresh.length));
-    const used = new Map(), seen = data.recent || [], recent = new Map(seen.map((k, i) => [k, (i + 1) / seen.length]));
-    let known = 0, unknown = 0;
-    const keysOf = q => (q.words || []).map(w => wordKey(w[1]));
-    const count = keys => keys.forEach(k => {
-      used.set(k, (used.get(k) || 0) + 1);
-      if (lex.has(k)) known++; else unknown++;
+  const LEVELS = ["A1", "A2", "B1", "B2", "C1", "C2"], WEIGHT = { weak: 2.0, learning: 1.6, new: 1.4, known: 0.6 };
+  /* Колко думи знае учещият на дадено ниво: Milton и Alexiou (2009), основни форми.
+     До първото число новите думи идват с пълна сила, до второто намаляват, след него спират. */
+  const LEVEL_WORDS = { A1: [1160, 1500], A2: [1500, 2500], B1: [2750, 3250], B2: [3250, 3750], C1: [3750, 4500], C2: [4500, 5000] };
+  const AI_SHARE = 0.7;
+  /* Каква част от задачите да носят по една нова дума: 0.5 е всяка втора. */
+  function newRate(level, size) {
+    const [from, to] = LEVEL_WORDS[level];
+    return size <= from ? 0.5 : size >= to ? 0 : 0.5 * (to - size) / (to - from);
+  }
+  const isBase = q => /#(\d|10)$/.test(q.id);                  // задачите по учебниците; останалите са писани от AI
+  const wordLevel = w => w[3] || ((root.WORD_LEVELS || {})[wordKey(w[1])]);
+
+  /* "known": само думи от речника; "new": точно една нова, не по-трудна от нивото; "far": останалите */
+  function kindOf(q, level, lex) {
+    const fresh = (q.words || []).filter(w => !lex.has(wordKey(w[1])));
+    if (!fresh.length) return "known";
+    const at = LEVELS.indexOf(wordLevel(fresh[0]));
+    return fresh.length === 1 && at >= 0 && at <= LEVELS.indexOf(level) ? "new" : "far";
+  }
+  /* Поне 70% задачи от AI; нова дума във всяка втора или по-рядко според речника; до половината са за повторение. */
+  function pickTasks(questions, n, data, level) {
+    const rec = q => data.grammar[q.id] || {};
+    const due = dueOrder(questions, rec);
+    if (!level) return shuffle([...due, ...restOrder(questions.filter(q => !due.includes(q)), rec)].slice(0, n));
+    n = Math.min(n, questions.length);
+    const lex = lexicon(data.entries), rate = newRate(level, data.entries.length);
+    const left = { new: Math.round(rate * n), far: 0 };
+    left.known = n - left.new;
+    let base = n - Math.ceil(AI_SHARE * n);
+    const seen = data.recent || [], recent = new Map(seen.map((k, i) => [k, (i + 1) / seen.length])), used = new Map(), topics = new Map();
+    const chosen = [], out = new Set(), now = today();
+    const take = (it, slot) => {
+      out.add(it.q); chosen.push([it.q, it.kind]); left[slot]--;
+      if (it.base) base--;
+      topics.set(it.q.topic, (topics.get(it.q.topic) || 0) + 1);
+      it.keys.forEach(k => used.set(k, (used.get(k) || 0) + 1));
+    };
+    const isDueNow = new Set(due);
+    const items = shuffle(questions.slice()).map(q => {
+      const keys = (q.words || []).map(w => wordKey(w[1])), ws = keys.filter(k => lex.has(k)).map(k => WEIGHT[srsLevel(lex.get(k))]);
+      const s = rec(q).srs, unknown = keys.length - ws.length;
+      return { q, keys, base: isBase(q), kind: kindOf(q, level, lex), unknown,
+        fixed: ws.reduce((t, x) => t + x, 0) / Math.max(1, ws.length) + Math.random() + (q.live && !s ? 2 : 0)
+          - (s ? isDueNow.has(q) ? 1 : 4 + (s.last === now ? 3 : 0) + (s.reps || 0) * 0.3 : 0) };
     });
-    chosen.forEach(q => count(keysOf(q)));
-    const info = shuffle(fresh.slice()).slice(0, 400).map(q => {
-      const keys = keysOf(q);
-      return { q, keys, ws: keys.filter(k => lex.has(k)).map(k => WEIGHT[level(lex.get(k))]), luck: Math.random() };
-    });
-    const sum = (list, f) => list.reduce((t, x) => t + f(x), 0);
-    while (chosen.length < n && info.length) {
-      let best = 0, top = -Infinity;
-      info.forEach((it, i) => {
-        const k = known + it.ws.length, u = unknown + it.keys.length - it.ws.length, len = Math.max(1, it.keys.length);
-        const share = k + u ? u / (k + u) : 1;
-        const score = sum(it.ws, w => w) / Math.max(1, it.ws.length) + it.luck - 80 * Math.abs(share - NEW_WORDS)
-          - 2 * sum(it.keys, x => used.get(x) || 0) / len - 3 * sum(it.keys, x => recent.get(x) || 0) / len;
-        if (score > top) { top = score; best = i; }
-      });
-      const [it] = info.splice(best, 1);
-      chosen.push(it.q);
-      count(it.keys);
+    const byTask = new Map(items.map(it => [it.q, it]));
+    for (const q of due) {
+      if (chosen.length >= Math.floor(n / 2)) break;
+      const it = byTask.get(q);
+      if (left[it.kind] > 0 && (!it.base || base > 0)) take(it, it.kind);
     }
-    const have = new Set(chosen);
-    chosen.push(...[...due, ...rest].filter(q => !have.has(q)).slice(0, Math.max(0, n - chosen.length)));
-    return shuffle(chosen);
+    const best = (slot, allowBase) => {
+      let top = -Infinity, win = null;
+      for (const it of items) {
+        if (out.has(it.q) || (it.base && !allowBase)) continue;
+        const miss = it.kind === slot ? 0 : slot === "new" && it.kind === "known" ? 20 : 30 + 10 * it.unknown;
+        const len = Math.max(1, it.keys.length);
+        let score = it.fixed - miss - 1.5 * (topics.get(it.q.topic) || 0);
+        for (const k of it.keys) score -= (2 * (used.get(k) || 0) + 3 * (recent.get(k) || 0)) / len;
+        if (score > top) { top = score; win = it; }
+      }
+      return win;
+    };
+    while (chosen.length < n) {
+      const slot = left.known >= left.new ? "known" : "new", it = best(slot, base > 0) || best(slot, true);
+      if (!it) break;
+      take(it, slot);
+    }
+    // новите думи се разпределят равномерно, а не една след друга
+    shuffle(chosen);
+    const plain = chosen.filter(c => c[1] === "known"), other = chosen.filter(c => c[1] !== "known"), list = [];
+    const m = other.length;
+    for (let i = 1; i <= chosen.length; i++) {
+      const turn = Math.floor(i * m / chosen.length) > Math.floor((i - 1) * m / chosen.length);
+      list.push((turn ? other : plain).pop()[0]);
+    }
+    return list;
+  }
+
+  /* Проверка на задача, току-що написана от AI. Връща почистена задача или null. */
+  function checkTask(q, topic, level, lex) {
+    const text = x => typeof x === "string" ? nfc(x.trim()) : "", list = x => Array.isArray(x) ? x.map(text).filter(Boolean) : [];
+    if (!q || !["choose", "fill", "fix"].includes(q.type)) return null;
+    const out = { topic, type: q.type, text: text(q.text), bg: text(q.bg), answers: list(q.answers), explain: text(q.explain),
+      words: (Array.isArray(q.words) ? q.words : []).map(w => [text(w.form), text(w.lemma), text(w.bg), text(w.level)]) };
+    if (!out.text || !out.bg || !out.explain || !out.answers.length || !out.words.length) return null;
+    if (q.type === "fix") out.wrong = text(q.wrong);
+    const gap = q.type === "fix" ? out.wrong : "___";
+    if (!gap || out.text.split(gap).length !== 2) return null;
+    if (q.type === "fix" && out.answers.some(a => meets(grammarForms(a), grammarForms(out.wrong)))) return null;
+    if (q.type === "choose") {
+      out.options = list(q.options);
+      if (out.options.length !== 4 || new Set(out.options).size !== 4 || out.answers.length !== 1 || !out.options.includes(out.answers[0])) return null;
+    }
+    let rest = splitHint(out)[0].replace(gap, () => out.answers[0]);
+    for (const w of out.words) {
+      if (!w[0] || !w[1] || !w[2] || !rest.includes(w[0])) return null;
+      rest = rest.replace(w[0], " ");
+    }
+    const plain = new Set(root.PLAIN_WORDS || []);                // служебните думи не се вписват; друга пропусната дума значи грешка
+    if (rest.split(/[\s.,?!;:…„“”"()–—-]+/).some(k => k && /^\p{Ll}/u.test(k) && !plain.has(wordKey(k))
+      && !/^(m[ıiuü]([dsyz].*)?|(ben|sen|biz|siz|onun|onlar|kendi|değil|bun|şun).*)$/.test(wordKey(k)))) return null;
+    return kindOf(out, level, lex) === "far" ? null : out;
   }
   function remember(data, q) {                               // думите от последните задачи отстъпват на други
     const keys = (q.words || []).map(w => wordKey(w[1]));
@@ -433,12 +501,14 @@
       if (!isObject(r)) continue;
       grammar[id] = { ...(goodSrs(r.srs) ? { srs: r.srs } : {}), ...(list(r.alt).length ? { alt: list(r.alt) } : {}) };
     }
-    return { ...d, lang_a: text(d.lang_a) || "Език А", lang_b: text(d.lang_b) || "Език Б", entries, grammar, recent: list(d.recent) };
+    const ai = (Array.isArray(d.ai) ? d.ai : []).filter(q => isObject(q) && ["id", "topic", "type", "text", "bg", "explain"].every(k => typeof q[k] === "string")
+      && Array.isArray(q.answers) && q.answers.length && Array.isArray(q.words) && q.words.every(Array.isArray) && (q.type !== "choose" || Array.isArray(q.options)));
+    return { ...d, ai, lang_a: text(d.lang_a) || "Език А", lang_b: text(d.lang_b) || "Език Б", entries, grammar, recent: list(d.recent) };
   }
 
   const Core = { strip, shuffle, sortKey, searchKey, isTurkish, alphaKey, compareKeys, firstLetter, clean, splitLine,
     pairsFromLines, pairsFromRows, pairsFromText, splitLines, caseForms, answerForms, variants, isCorrect, askable, altsOf, judge,
     clock, today, srs, review, relearned, level, isDue, pickWords, grammarForms, phrases, judgeGrammar, isQuestion, splitHint,
-    wordKey, turkishSide, lexicon, trCapital, pickTasks, remember, addPairs, normalizeData };
+    wordKey, turkishSide, lexicon, trCapital, LEVELS, LEVEL_WORDS, newRate, isBase, kindOf, pickTasks, checkTask, remember, addPairs, normalizeData };
   if (typeof module !== "undefined" && module.exports) module.exports = Core; else root.Core = Core;
 })(this);
