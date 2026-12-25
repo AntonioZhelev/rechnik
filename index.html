@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Личен речник на два езика с упражнения за думи и турска граматика от A1 до C1.">
+<meta name="color-scheme" content="light dark">
+<title>Виртуален речник</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231c4587'/%3E%3Ctext x='16' y='23' font-family='Georgia,serif' font-size='20' font-weight='700' fill='white' text-anchor='middle'%3Eğ%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">Виртуален речник</div>
+  <nav aria-label="Раздели">
+    <button data-view="words">Речник</button>
+    <button data-view="practice">Упражнение</button>
+    <button data-view="grammar">Граматика</button>
+  </nav>
+  <button class="quiet" id="data-btn">Копие и пренасяне</button>
+</header>
+<div id="warning" class="warning" role="alert" hidden></div>
+<main id="view-words"></main>
+<main id="view-practice" hidden></main>
+<main id="view-grammar" hidden></main>
+<aside id="rule" class="rule" aria-label="Правило" hidden></aside>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<noscript><p style="padding:2rem">Сайтът работи с JavaScript. Включете го в настройките на браузъра.</p></noscript>
+<script src="core.js"></script>
+<script src="files.js"></script>
+<script src="data-temi.js"></script>
+<script src="data-zadachi.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
